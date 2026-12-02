@@ -1,70 +1,140 @@
-/* API local de HemoCloud: misma idea que un servidor REST (GET / POST / PUT / DELETE)
-   pero trabaja sobre una base de datos en localStorage. Sin red = instantáneo.
-   Todas las validaciones y permisos por rol viven aquí; el front solo muestra e.message. */
-
-const KEY_DB = 'hemocloud_db_v1';
+const SUPABASE_URL = 'https://dousxjmfxyrlepsjnmpd.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_yFgwE7iPDgZbtAI-NY7gVA_YoxE1Bf7';
+const REST_URL = `${SUPABASE_URL}/rest/v1`;
 const SESSION_KEY = 'hemocloud_sesion_activa';
+
 const GRUPOS = ['O-', 'O+', 'A-', 'A+', 'B-', 'B+', 'AB-', 'AB+'];
-const ROLES = ['Administrador de Red', 'Coordinador de Banco de Sangre', 'Médico Hemoterapeuta', 'Técnico de Laboratorio'];
+const ROLES = [
+  'Administrador de Red',
+  'Coordinador de Banco de Sangre',
+  'Médico Hemoterapeuta',
+  'Técnico de Laboratorio'
+];
 const RX_PERSONA = /^[A-Za-zÁÉÍÓÚáéíóúÑñÜü\s'.-]+$/;
 const RX_LUGAR = /^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9\s.,#°()\/-]+$/;
 const RX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const RX_TEL = /^\+?\d{7,15}$/;
 
+const sbClient = window.supabase
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  : null;
+
 // ---------- utilidades ----------
-const err = (m, s = 400) => { const e = new Error(m); e.status = s; return e };
-const hoyISO = () => new Date().toLocaleDateString('en-CA');
+const err = (m, s = 400) => {
+  const e = new Error(m);
+  e.status = s;
+  return e;
+};
+const hoyISO = () => new Date().toISOString().split('T')[0];
 const iso = () => new Date().toISOString();
-const hash53 = (str, seed = 0) => { // cyrb53: hash simple SOLO para demo (no es seguridad real)
+
+const hash53 = (str, seed = 0) => {
   let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
-  for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 };
 const hp = pw => hash53('hemocloud:' + pw);
 
-// ---------- base de datos (localStorage) ----------
-let DB;
-function semilla() {
-  const t = iso();
-  return {
-    seq: { usuarios: 1, stock: 3, donantes: 0, donaciones: 0, solicitudes: 0, campanas: 0, auditoria: 0 },
-    usuarios: [{ id: 1, nombre_completo: 'Administrador Demo', correo: 'admin@hemocloud.bo', rol: 'Administrador de Red', hash: hp('Admin#2026'), activo: true, ultimo_acceso: null, creado_en: t }],
-    stock: [
-      { id: 1, centro_nombre: 'Hospital de Clínicas', ciudad_o_zona: 'Miraflores', grupo_sanguineo: 'O+', unidades: 12, campana_activa: null, activo: true },
-      { id: 2, centro_nombre: 'Hospital del Niño', ciudad_o_zona: 'Miraflores', grupo_sanguineo: 'A-', unidades: 4, campana_activa: null, activo: true },
-      { id: 3, centro_nombre: 'Banco Central de Sangre', ciudad_o_zona: 'Zona Central', grupo_sanguineo: 'B+', unidades: 8, campana_activa: 'Donación Directa', activo: true }
-    ],
-    donantes: [], donaciones: [], solicitudes: [], campanas: [], auditoria: []
-  };
-}
-function dbLoad() {
-  try { const raw = localStorage.getItem(KEY_DB); if (raw) { DB = JSON.parse(raw); return } } catch (_) { }
-  DB = semilla(); dbSave();
-}
-function dbSave() { try { localStorage.setItem(KEY_DB, JSON.stringify(DB)) } catch (_) { } }
-const nid = t => (DB.seq[t] = (DB.seq[t] || 0) + 1);
-dbLoad();
-
 // ---------- sesión y permisos ----------
-const leerSesion = () => { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY)) } catch (_) { return null } };
-const cerrarLocal = () => { sessionStorage.removeItem(SESSION_KEY); if (!/login|registro/.test(location.pathname)) location.href = 'login.html' };
-const pub = u => ({ id: u.id, nombre: u.nombre_completo, correo: u.correo, rol: u.rol });
-const sesionDe = u => ({ token: 'u' + u.id, ...pub(u) });
-const yo = () => { const s = leerSesion(), t = String((s && s.token) || ''); const u = t[0] === 'u' ? DB.usuarios.find(x => x.id === +t.slice(1)) : null; return u && u.activo ? u : null };
+const leerSesion = () => {
+  try { return JSON.parse(sessionStorage.getItem(SESSION_KEY)); }
+  catch (_) { return null; }
+};
+const guardarSesion = s => sessionStorage.setItem(SESSION_KEY, JSON.stringify(s));
+const cerrarLocal = () => {
+  sessionStorage.removeItem(SESSION_KEY);
+  if (!/login|registro/.test(location.pathname)) location.href = 'login.html';
+};
+
+const yo = () => leerSesion();
 const auth = roles => {
-  const u = yo(); if (!u) throw err('Inicia sesión para continuar', 401);
-  if (roles && !roles.includes(u.rol)) throw err(`Tu rol actual (${u.rol}) no puede realizar esta acción. Roles permitidos: ${roles.join(' o ')}.`, 403);
+  const u = yo();
+  if (!u || !u.correo) throw err('Inicia sesión para continuar', 401);
+  if (roles && !roles.includes(u.rol)) {
+    throw err(`Tu rol actual (${u.rol}) no puede realizar esta acción. Roles permitidos: ${roles.join(' o ')}.`, 403);
+  }
   return u;
 };
-const ADMIN = 'Administrador de Red', COORD = 'Coordinador de Banco de Sangre';
+const ADMIN = 'Administrador de Red';
+const COORD = 'Coordinador de Banco de Sangre';
+
+// ---------- cliente HTTP REST hacia Supabase (/rest/v1) ----------
+async function tokenBearer() {
+  if (!sbClient) return SUPABASE_ANON_KEY;
+  try {
+    const { data } = await sbClient.auth.getSession();
+    return data?.session?.access_token || SUPABASE_ANON_KEY;
+  } catch (_) {
+    return SUPABASE_ANON_KEY;
+  }
+}
+
+async function httpRest(method, tabla, params = {}, body = null) {
+  const url = new URL(`${REST_URL}/${tabla}`);
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
+  });
+
+  const bearer = await tokenBearer();
+  const headers = {
+    apikey: SUPABASE_ANON_KEY,
+    Authorization: `Bearer ${bearer}`,
+    'Content-Type': 'application/json',
+    Prefer: 'return=representation'
+  };
+
+  const opts = { method, headers };
+  if (body !== null) opts.body = JSON.stringify(body);
+
+  const res = await fetch(url.toString(), opts);
+  const raw = await res.text();
+  let parsed = null;
+  if (raw) {
+    try { parsed = JSON.parse(raw); } catch (_) { parsed = raw; }
+  }
+
+  if (!res.ok) {
+    const msg = (parsed && (parsed.message || parsed.error || parsed.details)) ||
+      `Error HTTP ${res.status} en ${method} /${tabla}`;
+    throw err(msg, res.status);
+  }
+  return parsed;
+}
+
+const sbGet = (tabla, params = {}) => httpRest('GET', tabla, params);
+const sbPost = (tabla, payload) => httpRest('POST', tabla, {}, Array.isArray(payload) ? payload : [payload]);
+const sbPatch = (tabla, id, payload) => httpRest('PATCH', tabla, { id: `eq.${id}` }, payload);
+const sbDelete = (tabla, id) => httpRest('DELETE', tabla, { id: `eq.${id}` });
 
 // ---------- validadores ----------
-const texto = (v, min, max, rx, msg) => { const s = String(v || '').trim().replace(/\s+/g, ' '); if (s.length < min || s.length > max || (rx && !rx.test(s))) throw err(msg); return s };
-const entero = (v, min, max, msg) => { const s = String(v ?? '').trim(); if (!/^\d+$/.test(s)) throw err(msg); const n = Number(s); if (n < min || n > max) throw err(msg); return n };
-const grupo = v => { if (!GRUPOS.includes(v)) throw err('Selecciona un grupo sanguíneo válido.'); return v };
-const correoOk = v => { const s = String(v || '').trim().toLowerCase(); if (!s) throw err('Ingresa un correo electrónico.'); if (!RX_CORREO.test(s) || s.length > 120) throw err('Ingresa un correo electrónico válido (ejemplo: usuario@hospital.com).'); return s };
+const texto = (v, min, max, rx, msg) => {
+  const s = String(v || '').trim().replace(/\s+/g, ' ');
+  if (s.length < min || s.length > max || (rx && !rx.test(s))) throw err(msg);
+  return s;
+};
+const entero = (v, min, max, msg) => {
+  const s = String(v ?? '').trim();
+  if (!/^\d+$/.test(s)) throw err(msg);
+  const n = Number(s);
+  if (n < min || n > max) throw err(msg);
+  return n;
+};
+const grupo = v => {
+  if (!GRUPOS.includes(v)) throw err('Selecciona un grupo sanguíneo válido.');
+  return v;
+};
+const correoOk = v => {
+  const s = String(v || '').trim().toLowerCase();
+  if (!s) throw err('Ingresa un correo electrónico.');
+  if (!RX_CORREO.test(s) || s.length > 120) throw err('Ingresa un correo electrónico válido.');
+  return s;
+};
 const claveFuerte = c => {
   if (!c) throw err('Ingresa una contraseña.');
   if (/\s/.test(c)) throw err('La contraseña no debe contener espacios en blanco.');
@@ -73,61 +143,145 @@ const claveFuerte = c => {
   if (!/[a-z]/.test(c)) throw err('La contraseña debe incluir al menos una letra minúscula (a-z).');
   if (!/\d/.test(c)) throw err('La contraseña debe incluir al menos un número (0-9).');
   if (!/[@$!%*?&.#_\-]/.test(c)) throw err('La contraseña debe incluir al menos un carácter especial (@$!%*?&.#_-).');
-  if (c.length > 64 || !/^[A-Za-z\d@$!%*?&.#_\-]+$/.test(c)) throw err('La contraseña contiene caracteres no permitidos o excede los 64 caracteres.');
+  if (c.length > 64 || !/^[A-Za-z\d@$!%*?&.#_\-]+$/.test(c)) throw err('La contraseña contiene caracteres no permitidos.');
   return c;
 };
 const insignia = n => n >= 5 ? 'Nivel 5+ Donaciones (Héroe)' : n === 1 ? 'Primera Donación' : 'Donante Activo';
 
 // ---------- auditoría ----------
-const audit = (u, tipo, gr, cambio, detalle) => DB.auditoria.push({ id: nid('auditoria'), tipo_movimiento: tipo, grupo_sanguineo: gr, cambio_unidades: cambio, detalle: `${detalle} · Por: ${u.nombre_completo} (${u.rol})`, fecha: iso(), activo: true });
+const audit = (u, tipo, gr, cambio, detalle) => sbPost('auditoria_movimientos', {
+  tipo_movimiento: tipo,
+  grupo_sanguineo: gr,
+  cambio_unidades: cambio,
+  detalle: `${detalle} · Por: ${u.nombre} (${u.rol})`,
+  activo: true
+});
 
 // ---------- helpers de dominio ----------
-const buscar = (tabla, id, msg) => { const x = DB[tabla].find(r => r.id === +id && r.activo !== false); if (!x) throw err(msg, 404); return x };
-const stockDuplicado = (centro, gr, exceptoId) => DB.stock.some(s => s.activo && s.id !== exceptoId && s.centro_nombre.toLowerCase() === centro.toLowerCase() && s.grupo_sanguineo === gr);
-function sumarUnidad(gr) { // +1 unidad al stock más reciente del grupo; si no hay, crea el registro central
-  const act = DB.stock.filter(s => s.activo && s.grupo_sanguineo === gr).sort((a, b) => b.id - a.id)[0];
-  if (act) { act.unidades++; return act }
-  const nuevo = { id: nid('stock'), centro_nombre: 'Banco Central de Sangre', ciudad_o_zona: 'Zona Central', grupo_sanguineo: gr, unidades: 1, campana_activa: 'Donación Directa', activo: true };
-  DB.stock.push(nuevo); return nuevo;
+async function sumarUnidad(gr) {
+  const filas = await sbGet('stock_sangre', {
+    select: '*',
+    grupo_sanguineo: `eq.${gr}`,
+    activo: 'eq.true',
+    order: 'id.desc',
+    limit: '1'
+  });
+
+  if (Array.isArray(filas) && filas.length > 0) {
+    const actual = filas[0];
+    const upd = await sbPatch('stock_sangre', actual.id, {
+      unidades: Number(actual.unidades || 0) + 1
+    });
+    return Array.isArray(upd) ? upd[0] : upd;
+  }
+
+  const creado = await sbPost('stock_sangre', {
+    centro_nombre: 'Banco Central de Sangre',
+    ciudad_o_zona: 'Zona Central',
+    grupo_sanguineo: gr,
+    unidades: 1,
+    campana_activa: 'Donación Directa',
+    activo: true
+  });
+  return Array.isArray(creado) ? creado[0] : creado;
 }
 
-// ---------- tabla de rutas ----------
-const RT = []; const R = (m, re, fn) => RT.push([m, new RegExp('^' + re + '$'), fn]);
+// ---------- tabla de rutas (GET / POST / PUT / DELETE) ----------
+const RT = [];
+const R = (m, re, fn) => RT.push([m, new RegExp('^' + re + '$'), fn]);
+
 async function api(u, m = 'GET', b) {
-  const [path, qs] = u.split('?'), q = Object.fromEntries(new URLSearchParams(qs || ''));
+  const [path, qs] = u.split('?');
+  const q = Object.fromEntries(new URLSearchParams(qs || ''));
   for (const [mm, re, fn] of RT) {
-    if (mm !== m) continue; const x = re.exec(path); if (!x) continue;
-    try { const r = await fn({ p: x.slice(1), q, b: b || {} }); if (m !== 'GET') dbSave(); return r }
-    catch (e) { if (e.status === 401 && leerSesion()) cerrarLocal(); throw e }
+    if (mm !== m) continue;
+    const x = re.exec(path);
+    if (!x) continue;
+    try {
+      return await fn({ p: x.slice(1), q, b: b || {} });
+    } catch (e) {
+      if (e.status === 401 && leerSesion()) cerrarLocal();
+      throw e;
+    }
   }
   throw err('Ruta no encontrada', 404);
 }
 
 // ================= CUENTAS =================
-R('POST', '/registro', ({ b }) => {
-  const nombre = texto(b.nombre, 3, 80, RX_PERSONA, 'El nombre solo puede contener letras, espacios y guiones (3 a 80 caracteres, sin números ni símbolos).');
+R('POST', '/registro', async ({ b }) => {
+  const nombre = texto(b.nombre, 3, 80, RX_PERSONA, 'El nombre solo puede contener letras, espacios y guiones (3 a 80 caracteres).');
   if (!ROLES.includes(b.rol)) throw err('Selecciona un rol clínico válido.');
-  const correo = correoOk(b.correo), clave = claveFuerte(String(b.clave || ''));
-  if (DB.usuarios.some(u => u.correo === correo)) throw err('Este correo ya está registrado. Inicia sesión o usa otro correo.', 409);
-  DB.usuarios.push({ id: nid('usuarios'), nombre_completo: nombre, correo, rol: b.rol, hash: hp(clave), activo: true, ultimo_acceso: null, creado_en: iso() });
+  const correo = correoOk(b.correo);
+  const clave = claveFuerte(String(b.clave || ''));
+
+  const existentes = await sbGet('personal_acceso', { select: 'id,correo', correo: `eq.${correo}` });
+  if (Array.isArray(existentes) && existentes.length > 0) {
+    throw err('Este correo ya está registrado.', 409);
+  }
+
+  await sbPost('personal_acceso', {
+    nombre_completo: nombre,
+    correo,
+    rol: b.rol,
+    hash_demo: hp(clave),
+    activo: true,
+    ultimo_acceso: null
+  });
   return { ok: true };
 });
-R('POST', '/login', ({ b }) => {
-  const correo = correoOk(b.correo), clave = String(b.clave || '');
+
+R('POST', '/login', async ({ b }) => {
+  const correo = correoOk(b.correo);
+  const clave = String(b.clave || '');
   if (clave.length < 6) throw err('Ingresa tu contraseña (mínimo 6 caracteres).');
-  const u = DB.usuarios.find(x => x.correo === correo);
-  if (!u || u.hash !== hp(clave)) throw err('Correo o contraseña incorrectos. Verifica tus datos o crea una cuenta nueva.', 401);
-  if (!u.activo) throw err('Tu cuenta está suspendida.', 403);
-  u.ultimo_acceso = iso(); return sesionDe(u);
+
+  const rows = await sbGet('personal_acceso', { select: '*', correo: `eq.${correo}`, limit: '1' });
+  const u = Array.isArray(rows) ? rows[0] : null;
+  if (!u || (u.hash_demo && u.hash_demo !== hp(clave))) {
+    throw err('Correo o contraseña incorrectos.', 401);
+  }
+  if (u.activo === false) throw err('Tu cuenta está suspendida.', 403);
+
+  await sbPatch('personal_acceso', u.id, { ultimo_acceso: iso() });
+  const sesion = {
+    id: u.id,
+    nombre: u.nombre_completo,
+    correo: u.correo,
+    rol: u.rol,
+    token: 'sb_' + u.id
+  };
+  guardarSesion(sesion);
+  return sesion;
 });
-R('POST', '/logout', () => ({ ok: true }));
-R('GET', '/yo', () => pub(auth()));
+
+R('POST', '/logout', async () => {
+  if (sbClient) {
+    try { await sbClient.auth.signOut(); } catch (_) {}
+  }
+  sessionStorage.removeItem(SESSION_KEY);
+  return { ok: true };
+});
+
+R('GET', '/yo', async () => auth());
 
 // ================= STOCK =================
-R('GET', '/stock', ({ q }) => {
-  auth(); const todo = DB.stock.filter(s => s.activo).sort((a, b) => a.id - b.id);
-  return { list: q.grupo ? todo.filter(s => s.grupo_sanguineo === q.grupo) : todo, totalRegistros: todo.length, totalUnidades: todo.reduce((s, x) => s + x.unidades, 0) };
+R('GET', '/stock', async ({ q }) => {
+  auth();
+  const params = { select: '*', activo: 'eq.true', order: 'id.asc' };
+  if (q.grupo && q.grupo !== 'TODOS') params.grupo_sanguineo = `eq.${q.grupo}`;
+  const todo = await sbGet('stock_sangre', { select: '*', activo: 'eq.true', order: 'id.asc' });
+  const listaBase = Array.isArray(todo) ? todo : [];
+  const list = q.grupo && q.grupo !== 'TODOS'
+    ? listaBase.filter(s => s.grupo_sanguineo === q.grupo)
+    : listaBase;
+
+  return {
+    list,
+    totalRegistros: listaBase.length,
+    totalUnidades: listaBase.reduce((s, x) => s + Number(x.unidades || 0), 0)
+  };
 });
+
 function datosStock(b) {
   return {
     centro_nombre: texto(b.centro_nombre, 3, 100, RX_LUGAR, 'El nombre del hospital o centro debe tener entre 3 y 100 caracteres válidos.'),
@@ -137,107 +291,187 @@ function datosStock(b) {
     campana_activa: b.campana_activa ? texto(b.campana_activa, 3, 100, null, 'El nombre de la campaña debe tener entre 3 y 100 caracteres.') : null
   };
 }
-R('POST', '/stock', ({ b }) => {
-  const u = auth(), d = datosStock(b);
-  if (stockDuplicado(d.centro_nombre, d.grupo_sanguineo)) throw err(`Ya existe un registro activo para ${d.centro_nombre} con grupo ${d.grupo_sanguineo}. Usa "Editar" para actualizar sus unidades.`, 409);
-  const s = { id: nid('stock'), ...d, activo: true }; DB.stock.push(s);
-  audit(u, 'ALTA_STOCK', s.grupo_sanguineo, s.unidades, `Registró ${s.unidades} unid. (${s.grupo_sanguineo}) en ${s.centro_nombre}`);
+
+R('POST', '/stock', async ({ b }) => {
+  const u = auth();
+  const d = datosStock(b);
+  const creado = await sbPost('stock_sangre', { ...d, activo: true });
+  const s = Array.isArray(creado) ? creado[0] : creado;
+  await audit(u, 'ALTA_STOCK', s.grupo_sanguineo, s.unidades, `Registró ${s.unidades} unid. (${s.grupo_sanguineo}) en ${s.centro_nombre}`);
   return s;
 });
-R('PUT', '/stock/(\\d+)', ({ p, b }) => {
-  const u = auth(), s = buscar('stock', p[0], 'El registro de stock no existe'), d = datosStock(b);
-  if (stockDuplicado(d.centro_nombre, d.grupo_sanguineo, s.id)) throw err(`Ya existe otro registro activo para ${d.centro_nombre} con grupo ${d.grupo_sanguineo}.`, 409);
-  Object.assign(s, d);
-  audit(u, 'EDICION_STOCK', s.grupo_sanguineo, s.unidades, `Actualizó ${s.unidades} unid. (${s.grupo_sanguineo}) en ${s.centro_nombre}`);
+
+R('PUT', '/stock/(\\d+)', async ({ p, b }) => {
+  const u = auth();
+  const d = datosStock(b);
+  const upd = await sbPatch('stock_sangre', p[0], d);
+  const s = Array.isArray(upd) ? upd[0] : upd;
+  if (!s) throw err('El registro de stock no existe', 404);
+  await audit(u, 'EDICION_STOCK', s.grupo_sanguineo, s.unidades, `Actualizó ${s.unidades} unid. (${s.grupo_sanguineo}) en ${s.centro_nombre}`);
   return s;
 });
-R('DELETE', '/stock/(\\d+)', ({ p }) => {
-  const u = auth([ADMIN]), s = buscar('stock', p[0], 'El registro de stock no existe');
-  s.activo = false; audit(u, 'BAJA_LOGICA_STOCK', s.grupo_sanguineo, 0, `Baja lógica de registro ID #${s.id} (${s.centro_nombre})`);
+
+R('DELETE', '/stock/(\\d+)', async ({ p }) => {
+  const u = auth([ADMIN]);
+  await sbDelete('stock_sangre', p[0]);
+  await audit(u, 'ELIMINACION_STOCK', 'N/A', 0, `Eliminó registro de stock ID #${p[0]}`);
   return { ok: true };
 });
 
 // ================= DONANTES (+ historial de donaciones) =================
-R('GET', '/donantes', () => { auth(); return DB.donantes.filter(d => d.activo).sort((a, b) => a.id - b.id) });
-R('POST', '/donantes', ({ b }) => {
+R('GET', '/donantes', async () => {
+  auth();
+  const rows = await sbGet('donantes', { select: '*', activo: 'eq.true', order: 'id.asc' });
+  return Array.isArray(rows) ? rows : [];
+});
+
+R('POST', '/donantes', async ({ b }) => {
   const u = auth();
   const nombre = texto(b.nombre, 3, 80, RX_PERSONA, 'El nombre del donante debe tener entre 3 y 80 caracteres y contener solo letras y espacios.');
-  const gr = grupo(b.grupo), tel = String(b.telefono || '').replace(/[\s()-]/g, '');
-  if (!RX_TEL.test(tel)) throw err('Ingresa un número de WhatsApp válido (7 a 15 dígitos, opcionalmente con + al inicio).');
+  const gr = grupo(b.grupo);
+  const tel = String(b.telefono || '').replace(/[\s()-]/g, '');
+  if (!RX_TEL.test(tel)) throw err('Ingresa un número de WhatsApp válido (7 a 15 dígitos).');
   const total = entero(b.totalDonaciones, 0, 200, 'El total de donaciones previas debe ser un número entero entre 0 y 200.');
-  if (DB.donantes.some(d => d.activo && d.nombre_completo.toLowerCase() === nombre.toLowerCase() && d.telefono_whatsapp === tel)) throw err('Este donante ya está registrado con el mismo nombre y teléfono.', 409);
-  const hoy = new Date(), prox = new Date(hoy); prox.setDate(prox.getDate() + 90);
-  const dn = { id: nid('donantes'), nombre_completo: nombre, grupo_sanguineo: gr, telefono_whatsapp: tel, total_donaciones: total, ultima_donacion: hoy.toISOString().split('T')[0], proxima_fecha_disponible: prox.toISOString().split('T')[0], insignia: insignia(total), activo: true };
-  DB.donantes.push(dn);
-  const st = sumarUnidad(gr); // +1 unidad automática
-  DB.donaciones.push({ id: nid('donaciones'), donante_id: dn.id, stock_id: st.id, nombre_donante: dn.nombre_completo, grupo_sanguineo: gr, unidades_aportadas: 1, centro_destino: st.centro_nombre, fecha_donacion: dn.ultima_donacion, activo: true });
-  audit(u, 'DONACION_PLUS_1', gr, 1, `Donación de ${dn.nombre_completo} (+1 unid. en ${st.centro_nombre})`);
+
+  const hoy = new Date();
+  const prox = new Date(hoy);
+  prox.setDate(prox.getDate() + 90);
+  const fechaHoy = hoy.toISOString().split('T')[0];
+
+  const creado = await sbPost('donantes', {
+    nombre_completo: nombre,
+    grupo_sanguineo: gr,
+    telefono_whatsapp: tel,
+    total_donaciones: total,
+    ultima_donacion: fechaHoy,
+    proxima_fecha_disponible: prox.toISOString().split('T')[0],
+    insignia: insignia(total),
+    activo: true
+  });
+  const dn = Array.isArray(creado) ? creado[0] : creado;
+
+  const st = await sumarUnidad(gr);
+  await sbPost('donaciones', {
+    donante_id: dn.id,
+    stock_id: st.id,
+    nombre_donante: dn.nombre_completo,
+    grupo_sanguineo: gr,
+    unidades_aportadas: 1,
+    centro_destino: st.centro_nombre,
+    fecha_donacion: fechaHoy,
+    activo: true
+  });
+
+  await audit(u, 'DONACION_PLUS_1', gr, 1, `Donación de ${dn.nombre_completo} (+1 unid. en ${st.centro_nombre})`);
   return { donante: dn, stock: st };
 });
-R('DELETE', '/donantes/(\\d+)', ({ p }) => {
-  const u = auth([ADMIN, COORD]), d = buscar('donantes', p[0], 'El donante no existe');
-  d.activo = false; audit(u, 'BAJA_LOGICA_DONANTE', d.grupo_sanguineo, 0, `Baja lógica del donante #${d.id} (${d.nombre_completo})`);
+
+R('DELETE', '/donantes/(\\d+)', async ({ p }) => {
+  auth([ADMIN, COORD]);
+  await sbDelete('donantes', p[0]);
   return { ok: true };
 });
-R('GET', '/donaciones', () => { auth(); return DB.donaciones.filter(d => d.activo).sort((a, b) => b.id - a.id) });
+
+R('GET', '/donaciones', async () => {
+  auth();
+  const rows = await sbGet('donaciones', { select: '*', activo: 'eq.true', order: 'id.desc' });
+  return Array.isArray(rows) ? rows : [];
+});
 
 // ================= SOLICITUDES URGENTES =================
-R('GET', '/solicitudes', () => { auth(); return DB.solicitudes.filter(s => s.activo).sort((a, b) => b.id - a.id) });
-R('POST', '/solicitudes', ({ b }) => {
+R('GET', '/solicitudes', async () => {
+  auth();
+  const rows = await sbGet('solicitudes_urgentes', { select: '*', activo: 'eq.true', order: 'id.desc' });
+  return Array.isArray(rows) ? rows : [];
+});
+
+R('POST', '/solicitudes', async ({ b }) => {
   const u = auth();
-  const s = {
-    id: nid('solicitudes'),
+  const payload = {
     hospital_solicitante: texto(b.hospital, 3, 100, RX_LUGAR, 'El hospital solicitante debe tener entre 3 y 100 caracteres válidos.'),
     zona: texto(b.zona, 3, 80, RX_LUGAR, 'La zona debe tener entre 3 y 80 caracteres válidos.'),
     grupo_sanguineo: grupo(b.grupo),
     unidades_requeridas: entero(b.unidades, 1, 500, 'Las unidades requeridas deben ser un número entero entre 1 y 500.'),
-    estado: 'Abierta', creada_en: iso(), activo: true
+    estado: 'Abierta',
+    activo: true
   };
-  DB.solicitudes.push(s);
-  audit(u, 'SOLICITUD_URGENTE', s.grupo_sanguineo, 0, `Solicitud de ${s.unidades_requeridas} unid. (${s.grupo_sanguineo}) de ${s.hospital_solicitante}`);
+  const creado = await sbPost('solicitudes_urgentes', payload);
+  const s = Array.isArray(creado) ? creado[0] : creado;
+  await audit(u, 'SOLICITUD_URGENTE', s.grupo_sanguineo, 0, `Solicitud de ${s.unidades_requeridas} unid. (${s.grupo_sanguineo}) de ${s.hospital_solicitante}`);
   return s;
 });
-R('PUT', '/solicitudes/(\\d+)', ({ p, b }) => {
-  const u = auth(), s = buscar('solicitudes', p[0], 'La solicitud no existe');
+
+R('PUT', '/solicitudes/(\\d+)', async ({ p, b }) => {
+  const u = auth();
   if (!['Abierta', 'Atendida'].includes(b.estado)) throw err('Estado inválido (Abierta o Atendida).');
-  s.estado = b.estado; audit(u, 'SOLICITUD_' + b.estado.toUpperCase(), s.grupo_sanguineo, 0, `Solicitud #${s.id} de ${s.hospital_solicitante} marcada como ${b.estado}`);
+  const upd = await sbPatch('solicitudes_urgentes', p[0], { estado: b.estado });
+  const s = Array.isArray(upd) ? upd[0] : upd;
+  if (!s) throw err('La solicitud no existe', 404);
+  await audit(u, 'SOLICITUD_' + b.estado.toUpperCase(), s.grupo_sanguineo, 0, `Solicitud #${s.id} marcada como ${b.estado}`);
   return s;
 });
-R('DELETE', '/solicitudes/(\\d+)', ({ p }) => {
-  const u = auth([ADMIN, COORD]), s = buscar('solicitudes', p[0], 'La solicitud no existe');
-  s.activo = false; audit(u, 'BAJA_LOGICA_SOLICITUD', s.grupo_sanguineo, 0, `Baja lógica de la solicitud #${s.id} (${s.hospital_solicitante})`);
+
+R('DELETE', '/solicitudes/(\\d+)', async ({ p }) => {
+  auth([ADMIN, COORD]);
+  await sbDelete('solicitudes_urgentes', p[0]);
   return { ok: true };
 });
 
 // ================= CAMPAÑAS =================
-R('GET', '/campanas', () => { auth(); return DB.campanas.filter(c => c.activo).sort((a, b) => b.id - a.id) });
-R('POST', '/campanas', ({ b }) => {
+R('GET', '/campanas', async () => {
+  auth();
+  const rows = await sbGet('campanas_donacion', { select: '*', activo: 'eq.true', order: 'id.desc' });
+  return Array.isArray(rows) ? rows : [];
+});
+
+R('POST', '/campanas', async ({ b }) => {
   const u = auth([ADMIN, COORD]);
-  const c = {
-    id: nid('campanas'),
+  const payload = {
     titulo: texto(b.titulo, 4, 120, null, 'El título de la campaña debe tener entre 4 y 120 caracteres.'),
     zona_sede: texto(b.zona, 3, 80, RX_LUGAR, 'La zona o sede debe tener entre 3 y 80 caracteres válidos.'),
     meta_unidades: entero(b.meta, 1, 10000, 'La meta de unidades debe ser un número entero entre 1 y 10,000.'),
-    estado: 'Activa', creada_en: iso(), activo: true
+    estado: 'Activa',
+    activo: true
   };
-  DB.campanas.push(c); audit(u, 'ALTA_CAMPANA', 'N/A', 0, `Creó la campaña "${c.titulo}" (meta ${c.meta_unidades} unid.)`);
+  const creado = await sbPost('campanas_donacion', payload);
+  const c = Array.isArray(creado) ? creado[0] : creado;
+  await audit(u, 'ALTA_CAMPANA', 'N/A', 0, `Creó la campaña "${c.titulo}" (meta ${c.meta_unidades} unid.)`);
   return c;
 });
-R('PUT', '/campanas/(\\d+)', ({ p, b }) => {
-  const u = auth([ADMIN, COORD]), c = buscar('campanas', p[0], 'La campaña no existe');
-  if (b.titulo !== undefined) c.titulo = texto(b.titulo, 4, 120, null, 'El título de la campaña debe tener entre 4 y 120 caracteres.');
-  if (b.zona !== undefined) c.zona_sede = texto(b.zona, 3, 80, RX_LUGAR, 'La zona o sede debe tener entre 3 y 80 caracteres válidos.');
-  if (b.meta !== undefined) c.meta_unidades = entero(b.meta, 1, 10000, 'La meta de unidades debe ser un número entero entre 1 y 10,000.');
-  if (b.estado !== undefined) { if (!['Activa', 'Cerrada'].includes(b.estado)) throw err('Estado inválido (Activa o Cerrada).'); c.estado = b.estado }
-  audit(u, 'EDICION_CAMPANA', 'N/A', 0, `Actualizó la campaña "${c.titulo}" (${c.estado})`);
+
+R('PUT', '/campanas/(\\d+)', async ({ p, b }) => {
+  const u = auth([ADMIN, COORD]);
+  const patch = {};
+  if (b.titulo !== undefined) patch.titulo = texto(b.titulo, 4, 120, null, 'El título de la campaña debe tener entre 4 y 120 caracteres.');
+  if (b.zona !== undefined) patch.zona_sede = texto(b.zona, 3, 80, RX_LUGAR, 'La zona o sede debe tener entre 3 y 80 caracteres válidos.');
+  if (b.meta !== undefined) patch.meta_unidades = entero(b.meta, 1, 10000, 'La meta de unidades debe ser un número entero entre 1 y 10,000.');
+  if (b.estado !== undefined) {
+    if (!['Activa', 'Cerrada'].includes(b.estado)) throw err('Estado inválido (Activa o Cerrada).');
+    patch.estado = b.estado;
+  }
+  const upd = await sbPatch('campanas_donacion', p[0], patch);
+  const c = Array.isArray(upd) ? upd[0] : upd;
+  if (!c) throw err('La campaña no existe', 404);
+  await audit(u, 'EDICION_CAMPANA', 'N/A', 0, `Actualizó la campaña "${c.titulo}"`);
   return c;
 });
-R('DELETE', '/campanas/(\\d+)', ({ p }) => {
-  const u = auth([ADMIN, COORD]), c = buscar('campanas', p[0], 'La campaña no existe');
-  c.activo = false; audit(u, 'BAJA_LOGICA_CAMPANA', 'N/A', 0, `Baja lógica de la campaña "${c.titulo}"`);
+
+R('DELETE', '/campanas/(\\d+)', async ({ p }) => {
+  auth([ADMIN, COORD]);
+  await sbDelete('campanas_donacion', p[0]);
   return { ok: true };
 });
 
 // ================= AUDITORÍA Y PERSONAL =================
-R('GET', '/auditoria', ({ q }) => { auth(); return DB.auditoria.filter(a => a.activo).sort((a, b) => b.id - a.id).slice(0, Math.min(200, +q.limite || 25)) });
-R('GET', '/personal', () => { auth(); return DB.usuarios.filter(u => u.activo).sort((a, b) => a.id - b.id).slice(0, 20).map(u => ({ id: u.id, nombre_completo: u.nombre_completo, correo: u.correo, rol: u.rol, ultimo_acceso: u.ultimo_acceso })) });
+R('GET', '/auditoria', async ({ q }) => {
+  auth();
+  const limit = String(Math.min(200, +q.limite || 25));
+  const rows = await sbGet('auditoria_movimientos', { select: '*', activo: 'eq.true', order: 'id.desc', limit });
+  return Array.isArray(rows) ? rows : [];
+});
+
+R('GET', '/personal', async () => {
+  auth();
+  const rows = await sbGet('personal_acceso', { select: 'id,nombre_completo,correo,rol,ultimo_acceso', activo: 'eq.true', order: 'id.asc', limit: '20' });
+  return Array.isArray(rows) ? rows : [];
+});
