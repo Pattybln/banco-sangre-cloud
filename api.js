@@ -255,7 +255,7 @@ R('POST', '/registro', async ({ b }) => {
     nombre_completo: nombre,
     correo,
     rol: b.rol,
-    ultimo_acceso: null
+    ultimo_acceso: iso()
   });
 
   return { ok: true };
